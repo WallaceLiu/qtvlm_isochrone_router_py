@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qtvlm-router"
+version = "0.1.0"
+description = "CLI-first Python reimplementation of qtVlm isochrone weather routing"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.20"]
+
+[project.optional-dependencies]
+# xarray+scipy reads classic NetCDF; h5netcdf+h5py reads NetCDF4/HDF5 without
+# a system NetCDF library. Use the separate netcdf4 extra only when the NetCDF4
+# headers/library are available.
+netcdf = ["xarray", "scipy", "h5netcdf", "h5py"]
+netcdf4 = ["xarray", "netcdf4"]
+grib = ["cfgrib", "xarray"]
+geo = ["shapely"]
+
+[project.scripts]
+qtvlm-route = "qtvlm_router.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+# Bundled third-party sources include legacy Python 2 code.
+extend-exclude = ["src/libs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+disallow_untyped_defs = false
+check_untyped_defs = false
+warn_unused_ignores = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit", "tests/integration"]
+pythonpath = ["."]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["qtvlm_router*"]

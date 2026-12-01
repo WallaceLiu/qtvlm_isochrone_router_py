@@ -1,0 +1,20 @@
+# Example qtvlm-route configuration using the local ec_1p sample data.
+# Adjust the wind_nc paths to your machine; ~ is expanded by the CLI.
+
+start = "15,109"
+end = "15.2,109.2"
+start_time = "2025-06-10T23:55:00Z"
+polar = "base_dir/polar/boat_A35.csv"
+output = "route.json"
+format = "json"
+
+wind_nc = [
+  "~/project/routedb_bottomup/data/气象/ec_1p/WIND_PRES_2025061100_f0.nc",
+  "~/project/routedb_bottomup/data/气象/ec_1p/WIND_PRES_2025061100_f3.nc",
+  "~/project/routedb_bottomup/data/气象/ec_1p/WIND_PRES_2025061100_f6.nc",
+]
+
+[params]
+angle_step = 10.0
+max_isochrones = 40
+use_route_module = true

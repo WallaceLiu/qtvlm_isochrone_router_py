@@ -1,0 +1,19 @@
+Metadata-Version: 2.4
+Name: qtvlm-router
+Version: 0.1.0
+Summary: CLI-first Python reimplementation of qtVlm isochrone weather routing
+Requires-Python: >=3.10
+Requires-Dist: numpy>=1.20
+Provides-Extra: netcdf
+Requires-Dist: xarray; extra == "netcdf"
+Requires-Dist: scipy; extra == "netcdf"
+Requires-Dist: h5netcdf; extra == "netcdf"
+Requires-Dist: h5py; extra == "netcdf"
+Provides-Extra: netcdf4
+Requires-Dist: xarray; extra == "netcdf4"
+Requires-Dist: netcdf4; extra == "netcdf4"
+Provides-Extra: grib
+Requires-Dist: cfgrib; extra == "grib"
+Requires-Dist: xarray; extra == "grib"
+Provides-Extra: geo
+Requires-Dist: shapely; extra == "geo"

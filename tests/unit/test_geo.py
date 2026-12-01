@@ -1,0 +1,37 @@
+"""角度与地理基础函数测试。"""
+
+import math
+import unittest
+
+from qtvlm_router.angles import a360, wrap180
+from qtvlm_router.geo import calculate_sum_vect, dest_point, great_circle
+
+
+class GeoTest(unittest.TestCase):
+    def test_dest_point_equator_east(self):
+        lat, lon = dest_point(0.0, 0.0, 90.0, 5.0)
+        self.assertAlmostEqual(lat, 0.0, places=9)
+        self.assertAlmostEqual(lon, 5.0 / 60.0, places=9)
+
+    def test_dest_point_equator_north(self):
+        lat, lon = dest_point(0.0, 0.0, 0.0, 5.0)
+        self.assertAlmostEqual(lat, 5.0 / 60.0, places=9)
+        self.assertAlmostEqual(lon, 0.0, places=9)
+
+    def test_great_circle_one_degree(self):
+        distance, bearing = great_circle(0.0, 0.0, 0.0, 1.0)
+        self.assertAlmostEqual(distance, 60.1064, places=3)
+        self.assertAlmostEqual(bearing, 0.0, places=6)
+
+    def test_vector_sum(self):
+        speed, bearing = calculate_sum_vect(0.0, 10.0, 90.0, 10.0)
+        self.assertAlmostEqual(speed, math.hypot(10, 10), places=6)
+        self.assertAlmostEqual(bearing, 45.0, places=6)
+
+    def test_angles(self):
+        self.assertAlmostEqual(a360(-1.0), 359.0, places=9)
+        self.assertAlmostEqual(wrap180(181.0), -179.0, places=9)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,2 @@
+[console_scripts]
+qtvlm-route = qtvlm_router.cli:main
