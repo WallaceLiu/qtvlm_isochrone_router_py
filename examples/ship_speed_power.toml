@@ -1,0 +1,16 @@
+# 商船：速度-功率 + 气象阻力修正示例
+# Commercial ship: speed-power curve plus weather factor.
+[propulsion]
+type = "speed_power"
+service_speed = 12.0
+max_speed = 14.0
+mode = "service"          # service | power
+sea_margin = 0.10
+max_power = 12000.0
+power_curve = [[6.0, 2500.0], [10.0, 7000.0], [12.0, 9000.0], [14.0, 13000.0]]
+
+[propulsion.weather]
+type = "table"
+table = "examples/weather_factor.csv"
+factor_min = 0.30
+factor_max = 1.10

@@ -21,6 +21,7 @@ from .polar import Polar
 
 # 读取 TOML/JSON 配置文件。
 def load_config(path: str) -> dict:
+    """读取 TOML/JSON 配置文件。"""
     trace("load_config", path=path)
     with open(path, "rb") as handle:
         if path.lower().endswith(".toml"):
@@ -58,6 +59,7 @@ def parse_time(text: str) -> float:
 
 # epoch 秒转 ISO-8601 Z；无界或超大值返回 None。
 def iso_time(epoch: Optional[float]) -> Optional[str]:
+    """epoch 秒转 ISO-8601 Z；无效/无界返回 None。"""
     if epoch is None:
         return None
     try:
@@ -73,6 +75,14 @@ def iso_time(epoch: Optional[float]) -> Optional[str]:
 
 # 单个路由点的输出字典（经纬度、ETA、SOG/COG、TWA/TWS、流）。
 def route_point_dict(index: int, point) -> dict:
+    """把单个 VlmPoint 转为输出字典。
+
+    参数：
+      index: 路径点序号。
+      point: VlmPoint。
+    返回：
+      dict，包含经纬度、ETA、SOG/COG、TWA/TWS 和流信息。
+    """
     twa = None
     if point.wind_speed > 0:
         twa = abs(wrap180(point.cap_origin - point.wind_angle))
@@ -97,10 +107,22 @@ def result_to_dict(
     params: Optional[RoutageParams] = None,
     start: Optional[Tuple[float, float]] = None,
     arrival: Optional[Tuple[float, float]] = None,
+    propulsion: Optional[dict] = None,
 ) -> dict:
+    """组装 JSON schema v1 的完整结果字典。
+
+    参数：
+      result: 路由结果。
+      params: 生效参数快照。
+      start/arrival: 起点/终点 (lat, lon)。
+      propulsion: 推进模型元数据。
+    返回：
+      dict，可直接 json.dumps。
+    """
     payload = {
         "schema_version": 1,
         "params": params.to_dict() if params is not None else None,
+        "propulsion": propulsion,
         "start": None,
         "arrival": None,
         "final_eta": iso_time(result.final_eta),
@@ -128,7 +150,16 @@ def write_result(
     params: Optional[RoutageParams] = None,
     start: Optional[Tuple[float, float]] = None,
     arrival: Optional[Tuple[float, float]] = None,
+    propulsion: Optional[dict] = None,
 ) -> None:
+    """按 JSON/GeoJSON/CSV 写出路由结果。
+
+    参数：
+      result: 路由结果。
+      path: 输出路径；None 或 '-' 表示 stdout。
+      fmt: 输出格式。
+      params/start/arrival/propulsion: 附加到 JSON 输出的元数据。
+    """
     fmt = (fmt or "json").lower()
     trace(
         "write_result",
@@ -139,7 +170,11 @@ def write_result(
         final_eta=result.final_eta,
     )
     if fmt == "json":
-        text = json.dumps(result_to_dict(result, params, start, arrival), ensure_ascii=False, indent=2)
+        text = json.dumps(
+            result_to_dict(result, params, start, arrival, propulsion),
+            ensure_ascii=False,
+            indent=2,
+        )
     elif fmt == "geojson":
         coords = [[p.lon, p.lat] for p in result.points]
         text = json.dumps(
@@ -151,6 +186,7 @@ def write_result(
                     "final_eta": iso_time(result.final_eta),
                     "isochrones": result.isochrones,
                     "warnings": result.warnings,
+                    "propulsion": propulsion,
                 },
             },
             ensure_ascii=False,
@@ -183,6 +219,7 @@ def write_result(
 
 # 描述风/流/浪场的时间范围与网格信息，供 validate 输出。
 def describe_field(field) -> dict:
+    """描述风/流/浪场的时间范围与网格，供 validate 输出。"""
     trace("describe_field", type=type(field).__name__)
     payload: dict[str, Any] = {
         "type": type(field).__name__,
@@ -206,4 +243,5 @@ def describe_field(field) -> dict:
 
 # 极曲线元数据。
 def polar_info(polar: Polar) -> dict:
+    """返回极曲线元数据。"""
     return polar.info()

@@ -7,6 +7,7 @@ import unittest
 from qtvlm_router.obstacles import SegmentSet
 from qtvlm_router.params import RoutageParams
 from qtvlm_router.polar import Polar
+from qtvlm_router.propulsion import ConstantSpeedModel
 from qtvlm_router.router import IsochroneRouter
 from qtvlm_router.wind import UniformWind
 
@@ -55,6 +56,29 @@ class RouterTest(unittest.TestCase):
         self.assertAlmostEqual(result.points[0].lat, 0.0, places=6)
         self.assertLess(abs(result.points[-1].lon - 0.5), 0.2)
         # 30 nm at 5 kt is about 6 h; allow a generous tolerance.
+        self.assertLess(abs((result.final_eta - self.start_time) - 6 * 3600), 3 * 3600)
+
+    def test_cargo_constant_speed(self):
+        params = RoutageParams(
+            start_time=self.start_time,
+            angle_step=10.0,
+            explo=10,
+            max_isochrones=40,
+            use_route_module=True,
+        )
+        router = IsochroneRouter(
+            params,
+            None,
+            UniformWind(10.0, 0.0),
+            start_lon=0.0,
+            start_lat=0.0,
+            arrival_lon=0.5,
+            arrival_lat=0.0,
+            propulsion=ConstantSpeedModel(5.0, 8.0),
+        )
+        result = router.compute()
+        self.assertTrue(result.arrived)
+        self.assertGreaterEqual(len(result.points), 2)
         self.assertLess(abs((result.final_eta - self.start_time) - 6 * 3600), 3 * 3600)
 
     def test_barrier_avoidance(self):

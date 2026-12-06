@@ -4,6 +4,7 @@ qtvlm_router/__init__.py
 qtvlm_router/__main__.py
 qtvlm_router/angles.py
 qtvlm_router/cli.py
+qtvlm_router/debug.py
 qtvlm_router/geo.py
 qtvlm_router/geometry.py
 qtvlm_router/io.py
@@ -12,6 +13,7 @@ qtvlm_router/obstacles.py
 qtvlm_router/params.py
 qtvlm_router/polar.py
 qtvlm_router/projection.py
+qtvlm_router/propulsion.py
 qtvlm_router/router.py
 qtvlm_router/wind.py
 qtvlm_router.egg-info/PKG-INFO

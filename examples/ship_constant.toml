@@ -1,0 +1,5 @@
+# 商船：常数服务航速示例(Commercial ship: constant service speed)
+[propulsion]
+type = "constant"
+service_speed = 12.0
+max_speed = 14.0

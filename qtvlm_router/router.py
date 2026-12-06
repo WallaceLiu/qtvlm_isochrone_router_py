@@ -30,6 +30,7 @@ from .obstacles import NullObstacle, ObstacleSet
 from .params import RoutageParams
 from .polar import Polar
 from .projection import Projection
+from .propulsion import PropulsionModel, SailPolarModel
 from .wind import WindField
 
 Point = Tuple[float, float]
@@ -37,16 +38,22 @@ ProgressCallback = Callable[[int, int, float], None]
 
 
 class IsochroneRouter:
+    """等时线天气路由器。
+
+    构造后调用 ``compute()``；核心参数见 ``RoutageParams`` 与 README。
+    """
+
     def __init__(
         self,
         params: RoutageParams,
-        polar: Polar,
+        polar: Optional[Polar],
         wind: WindField,
         start_lon: float,
         start_lat: float,
         arrival_lon: float,
         arrival_lat: float,
         *,
+        propulsion: Optional[PropulsionModel] = None,
         current: Optional[WindField] = None,
         wave: Optional[WindField] = None,
         coast: Optional[ObstacleSet] = None,
@@ -54,7 +61,21 @@ class IsochroneRouter:
         projection: Optional[Projection] = None,
         progress: Optional[ProgressCallback] = None,
     ) -> None:
+        """初始化路由器。
+
+        参数：
+          params: 路由参数。
+          polar: 极曲线。
+          wind: 风场；current/wave 省略时复用该对象。
+          start_lon/start_lat/arrival_lon/arrival_lat: 起终点。
+          current/wave/coast/barriers/projection/progress: 可选数据与回调。
+        """
+        if propulsion is None:
+            if polar is None:
+                raise ValueError("polar or propulsion is required")
+            propulsion = SailPolarModel(polar)
         self.params = params
+        self.propulsion = propulsion
         self.polar = polar
         self.wind = wind
         self.current_field = current or wind
@@ -76,9 +97,14 @@ class IsochroneRouter:
     # ------------------------------------------------------------------ public
     # 主循环：逐条等时线向前扩张，直到到达或触发停止条件。
     def compute(self) -> RouteResult:
+        """执行等时线路由主循环。
+
+        返回：
+          RouteResult：路径点、最终 ETA、是否到达、等时线数量与警告。
+        """
         p = self.params
-        if self.polar is None or self.wind is None:
-            raise ValueError("polar and wind field are required")
+        if self.propulsion is None or self.wind is None:
+            raise ValueError("propulsion and wind field are required")
         if self._initial_dist <= 1e-9:
             start = self._make_start()
             return RouteResult([start], start.eta, True, 1, [])
@@ -294,6 +320,7 @@ class IsochroneRouter:
 
     # --------------------------------------------------------------- start-up
     def _make_start(self) -> VlmPoint:
+        """构造起点：ETA = 开始时间 + 一个 VAC（pivot 除外）。"""
         start_eta = self.params.start_time + (0.0 if self.params.is_pivot else self.params.vac_len)
         pt = VlmPoint(
             lon=self.start_lon,
@@ -313,6 +340,13 @@ class IsochroneRouter:
 
     # 父点预扫描：采样风/流并写回父点，失败则淘汰该点。
     def _presample(self, point: VlmPoint) -> bool:
+        """采样父点位置的风/流，成功则写回并返回 True；失败返回 False。
+
+        参数：
+          point: VlmPoint，待采样的父点。
+        返回：
+          bool，是否成功采样。
+        """
         work_eta = point.eta
         if work_eta > self.wind.max_time:
             trace("presample.fail", lon=point.lon, lat=point.lat, eta=work_eta, reason="time_range")
@@ -334,13 +368,31 @@ class IsochroneRouter:
         return True
 
     def _current(self, lon: float, lat: float, t: float):
+        """采样海流，兼容独立海流场与合成风场。"""
         value = self.current_field.current(lon, lat, t)
         if value is None and self.current_field is not self.wind:
             value = self.current_field.sample(lon, lat, t)
         return value
 
+    def _wave_values(self, lon: float, lat: float, t: float):
+        """采样浪高与浪向；浪向不可用时返回 None。"""
+        wave_height = self.wave_field.wave_at(lon, lat, t)
+        direction_fn = getattr(self.wave_field, "wave_dir_at", None)
+        wave_dir = direction_fn(lon, lat, t) if direction_fn is not None else None
+        return wave_height, wave_dir
+
     # 计算本轮时间步（分钟）：24 小时内/接近终点用较小时步；首圈扣除一个 VAC。
     def _time_step(self, eta: float, start_eta: float, approaching: bool, nb_iso: int) -> float:
+        """计算本轮时间步（分钟）。
+
+        参数：
+          eta: 当前等时线 ETA（epoch 秒）。
+          start_eta: 起点 ETA。
+          approaching: 是否接近终点。
+          nb_iso: 当前等时线序号（首圈为 1）。
+        返回：
+          float，时间步（分钟）。
+        """
         p = self.params
         if abs(p.time_step_less24 - p.time_step_more24) < 1e-12:
             return max(1.0, p.time_step_less24)
@@ -355,6 +407,15 @@ class IsochroneRouter:
     # ------------------------------------------------------------------- fan
     # 生成航向扇：以到终点方位为中心，从 +半角 递减到 -半角。
     def _calculate_caps(self, parent: VlmPoint, step: float, full_range: float) -> List[float]:
+        """生成以到终点方位为中心的航向扇。
+
+        参数：
+          parent: 父点。
+          step: 航向步长（度）。
+          full_range: 扇区总张角（度）。
+        返回：
+          list[float]，从 +半角 递减到 -半角 的航向列表。
+        """
         caps: List[float] = []
         half = max(0.0, full_range / 2.0)
         step = max(1e-6, step)
@@ -383,6 +444,15 @@ class IsochroneRouter:
     def _fan_params(
         self, parent: VlmPoint, arrival_is_closest: bool, angle_range: float, angle_step: float
     ) -> Tuple[float, float]:
+        """计算本轮扇区范围与步长。
+
+        参数：
+          parent: 父点。
+          arrival_is_closest: 是否已接近终点。
+          angle_range/angle_step: 参数上限。
+        返回：
+          (full_range, step)，单位度。
+        """
         p = self.params
         if p.use_converge and arrival_is_closest and self._min_dist > 0.0:
             if not self._line_clear((parent.lon, parent.lat), (self.arrival_lon, self.arrival_lat)):
@@ -412,6 +482,16 @@ class IsochroneRouter:
         dt: float,
         shape_poly: Optional[Sequence[Point]],
     ):
+        """为一个父点生成全部候选。
+
+        参数：
+          parent/idx/prev: 父点、索引、上一等时线。
+          caps: 航向列表。
+          dt: 时间步（分钟）。
+          shape_poly: 凸包。
+        返回：
+          (候选列表, 是否有候选被拒)。
+        """
         out: List[VlmPoint] = []
         rejected = False
         for cap in caps:
@@ -433,17 +513,36 @@ class IsochroneRouter:
     def _advance(
         self, parent: VlmPoint, cap: float, dt: float, prev: Isochrone, idx: int, shape_poly: Optional[Sequence[Point]]
     ) -> Optional[VlmPoint]:
+        """快速模型推进：两个子步的前瞻计算。
+
+        参数：
+          parent: 父点。
+          cap: 请求航向（度）。
+          dt: 时间步（分钟）。
+          prev: 上一条等时线。
+          idx: 父点在上一等时线中的索引。
+          shape_poly: 已扫过区域凸包，可为 None。
+        返回：
+          VlmPoint 或 None（被过滤/失败）。
+        """
         lon, lat = parent.lon, parent.lat
         ws, wa = parent.wind_speed, parent.wind_angle
         cs, ca = parent.current_speed, parent.current_angle
         eta1 = parent.eta + dt * 60.0
+        wave_height, wave_dir = self._wave_values(parent.lon, parent.lat, parent.eta)
         cog = cap
         sog = 0.0
 
         # 快速模型走两个子步（对应 findPointThreaded 的前瞻）。
         for sub in (0, 1):
             twa = wrap180(cap - wa)
-            bs = self._polar_speed(ws, twa)
+            bs = self._polar_speed(
+                ws,
+                twa,
+                wave_height=wave_height,
+                wave_dir=wave_dir,
+                heading=cap,
+            )
             if cs > 0.0:
                 sog, cog = calculate_sum_vect(cap, bs, a360(ca + 180.0), cs)
             else:
@@ -530,25 +629,50 @@ class IsochroneRouter:
         return pt
 
     # 极曲线限速：顶风/顺风超过最佳 VMG 角时按 cos 比例缩放速度。
-    def _polar_speed(self, ws: float, twa: float) -> float:
-        limit = self.polar.bvmg_up(ws)
+    def _polar_speed(
+        self,
+        ws: float,
+        twa: float,
+        *,
+        wave_height: Optional[float] = None,
+        wave_dir: Optional[float] = None,
+        heading: Optional[float] = None,
+    ) -> float:
+        """按推进模型计算船速；帆船保留 BVMG 限角，商船直接查模型。"""
+        if not self.propulsion.is_sail:
+            return self.propulsion.speed(
+                ws,
+                twa,
+                wave_height=wave_height,
+                wave_dir=wave_dir,
+                heading=heading,
+            )
+
+        limit = self.propulsion.bvmg_up(ws)
         abs_twa = abs(twa)
         cos_twa = math.cos(math.radians(abs_twa))
         if abs_twa < limit and abs(abs_twa - 90.0) > 1e-9:
             if abs(cos_twa) < 1e-9:
-                return self.polar.speed(ws, twa)
+                return self.propulsion.speed(ws, twa)
             cos_limit = math.cos(math.radians(limit))
-            return self.polar.speed(ws, limit) * abs(cos_limit / cos_twa)
-        limit = self.polar.bvmg_down(ws)
+            return self.propulsion.speed(ws, limit) * abs(cos_limit / cos_twa)
+        limit = self.propulsion.bvmg_down(ws)
         if abs_twa > limit and abs(abs_twa - 90.0) > 1e-9:
             if abs(cos_twa) < 1e-9:
-                return self.polar.speed(ws, twa)
+                return self.propulsion.speed(ws, twa)
             cos_limit = math.cos(math.radians(limit))
-            return self.polar.speed(ws, limit) * abs(cos_limit / cos_twa)
-        return self.polar.speed(ws, twa)
+            return self.propulsion.speed(ws, limit) * abs(cos_limit / cos_twa)
+        return self.propulsion.speed(ws, twa)
 
     # 风速/浪高限制；twa<=90 为上风半区，>=90 为下风半区。
     def _limits_ok(self, pt: VlmPoint) -> bool:
+        """检查风速/浪高限制。
+
+        参数：
+          pt: 候选点。
+        返回：
+          bool，是否通过限制。
+        """
         p = self.params
         twa = abs(wrap180(pt.cap_origin - pt.wind_angle))
         ws = pt.wind_speed
@@ -564,6 +688,7 @@ class IsochroneRouter:
 
     # 海岸线/障碍检查；任一开启且相交则返回 False。
     def _line_clear(self, a: Point, b: Point) -> bool:
+        """海岸线/障碍检查；任一开启且相交则返回 False。"""
         if self.params.check_coast and self.coast.crosses(a[0], a[1], b[0], b[1]):
             return False
         if self.params.check_line and self.barriers.crosses(a[0], a[1], b[0], b[1]):
@@ -573,8 +698,15 @@ class IsochroneRouter:
     # --------------------------------------------------------------- cleanup
     # 去掉相邻候选的折叠/自交，按准则从大到小逐点删除。
     def _remove_crossed_segments(self, points: List[VlmPoint]) -> List[VlmPoint]:
+        """删除相邻候选形成的折叠/自交。
+
+        参数：
+          points: 候选点列表。
+        返回：
+          list[VlmPoint]，清理后的列表。
+        """
         pts = list(points)
-        max_speed = self.polar.max_speed
+        max_speed = self.propulsion.max_speed
         max_dt = max(self.params.time_step_less24, self.params.time_step_more24)
         mid_lat = (self.start_lat + self.arrival_lat) / 2.0
         max_dist_px = max_speed * 2.0 * max_dt / 60.0 * self.projection.px_per_nm(mid_lat)
@@ -596,6 +728,7 @@ class IsochroneRouter:
 
     # 计算相邻点对的折叠准则；>=180 表示需要删除。
     def _pair_criterion(self, p1: VlmPoint, p2: VlmPoint, max_dist_px: float) -> float:
+        """计算相邻点对的折叠准则；>=180 表示需要删除。"""
         o1, o2 = p1.origin, p2.origin
         ax, ay = self._arrival_screen
         l1 = math.hypot(p1.x - ax, p1.y - ay)
@@ -630,10 +763,15 @@ class IsochroneRouter:
         v2 = (p2.x - mx, p2.y - my)
         cross = v1[0] * v2[1] - v1[1] * v2[0]
         dot = v1[0] * v2[0] + v1[1] * v2[1]
-        return math.degrees(math.atan2(cross, dot)) % 360.0
+        criterion = math.degrees(math.atan2(cross, dot)) % 360.0
+        if o1 is o2:
+            # 同一父点的相邻扇区点是正常展开，不是折叠；取小角。
+            return min(criterion, 360.0 - criterion)
+        return criterion
 
     # 丢弃落入已扫过形状或与上一等时线相交的候选。
     def _check_iso_crossing(self, points: List[VlmPoint], shape_poly: Optional[Sequence[Point]]) -> List[VlmPoint]:
+        """丢弃落入已扫过区域或与上一等时线相交的候选。"""
         if not shape_poly:
             return points
         out: List[VlmPoint] = []
@@ -652,6 +790,7 @@ class IsochroneRouter:
 
     @staticmethod
     def _segment_crosses_polygon(a: Point, b: Point, poly: Sequence[Point]) -> bool:
+        """判断线段是否与多边形任一边相交。"""
         for i in range(len(poly)):
             c = poly[i]
             d = poly[(i + 1) % len(poly)]
@@ -661,6 +800,7 @@ class IsochroneRouter:
 
     # 尾流剪枝：删除被更早等时线遮挡、明显不可能更优的点（楔形做了对称化）。
     def _prune_wake(self, points: List[VlmPoint], prev: Isochrone) -> List[VlmPoint]:
+        """尾流剪枝：删除被更早等时线遮挡、明显不可能更优的点。"""
         angle = self.params.prune_wake_angle
         if angle < 1.0:
             return points
@@ -702,6 +842,14 @@ class IsochroneRouter:
 
     # 抽稀：按分界线左右分侧，平衡两侧删除数量后分别处理。
     def _epuration(self, points: List[VlmPoint], to_remove: int) -> List[VlmPoint]:
+        """按左右分侧平衡抽稀候选点。
+
+        参数：
+          points: 候选点列表。
+          to_remove: 需要删除的点数。
+        返回：
+          list[VlmPoint]，抽稀后的列表。
+        """
         if to_remove <= 0 or len(points) <= 2:
             return points
 
@@ -753,6 +901,7 @@ class IsochroneRouter:
 
     # 单侧抽稀：每次删除准则最小的点，保护 broken-origin 点。
     def _final_epuration(self, points: List[VlmPoint], to_remove: int, initial_px: float) -> List[VlmPoint]:
+        """单侧抽稀：每次删除准则最小的点，保护 broken-origin 点。"""
         if to_remove <= 0 or len(points) <= 2:
             return points
         if points[0].is_start or (points[0].origin is not None and points[0].origin.is_start):
@@ -779,6 +928,7 @@ class IsochroneRouter:
 
     @staticmethod
     def _final_pair_criterion(p1: VlmPoint, p2: VlmPoint) -> float:
+        """单侧抽稀的相邻准则；祖先不同且 broken 时优先删除。"""
         o1, o2 = p1.origin, p2.origin
         if o1 is None or o2 is None:
             return 179.0
@@ -794,6 +944,7 @@ class IsochroneRouter:
 
     # 平滑：删除 distIso 局部极小且两边夹角过大的点。
     def _smooth(self, points: List[VlmPoint]) -> List[VlmPoint]:
+        """平滑：删除 distIso 局部极小且两边夹角过大的点。"""
         pts = list(points)
         passes = 2  # 反向模式（10 遍）尚未实现
         for _ in range(passes):
@@ -820,6 +971,7 @@ class IsochroneRouter:
 
     # 标记与下一点之间被海岸/障碍或方向突变断开的点。
     def _mark_broken(self, points: List[VlmPoint]) -> None:
+        """标记与下一点之间被海岸/障碍或方向突变断开的点。"""
         if len(points) < 2:
             return
         gaps: List[float] = []
@@ -848,6 +1000,14 @@ class IsochroneRouter:
     # ---------------------------------------------------------- route module
     # 精确修正：用 VAC 积分把每个候选修正到恰好一个时间步。
     def _route_module(self, points: List[VlmPoint], dt: float) -> List[VlmPoint]:
+        """用 VAC 积分把候选修正到恰好一个时间步。
+
+        参数：
+          points: 候选点列表。
+          dt: 目标时间步（分钟）。
+        返回：
+          list[VlmPoint]，修正后仍存活的点。
+        """
         dt_sec = dt * 60.0
         trace("route_module", points=len(points), dt=dt)
         out: List[VlmPoint] = []
@@ -933,32 +1093,44 @@ class IsochroneRouter:
 
             target_bearing = great_circle(lon, lat, target_lon, target_lat)[1]
             twa = wrap180(target_bearing - wa)
-            up = self.polar.bvmg_up(ws)
-            down = self.polar.bvmg_down(ws)
-            if abs(twa) < up:
-                twa = up
-                cap1 = a360(wa + twa)
-                cap2 = a360(wa - twa)
-                cap = cap1 if my_diff_angle(target_bearing, cap1) < my_diff_angle(target_bearing, cap2) else cap2
-            elif abs(twa) > down:
-                twa = down
-                cap1 = a360(wa + twa)
-                cap2 = a360(wa - twa)
-                cap = cap1 if my_diff_angle(target_bearing, cap1) < my_diff_angle(target_bearing, cap2) else cap2
+            if self.propulsion.is_sail:
+                up = self.propulsion.bvmg_up(ws)
+                down = self.propulsion.bvmg_down(ws)
+                if abs(twa) < up:
+                    twa = up
+                    cap1 = a360(wa + twa)
+                    cap2 = a360(wa - twa)
+                    cap = cap1 if my_diff_angle(target_bearing, cap1) < my_diff_angle(target_bearing, cap2) else cap2
+                elif abs(twa) > down:
+                    twa = down
+                    cap1 = a360(wa + twa)
+                    cap2 = a360(wa - twa)
+                    cap = cap1 if my_diff_angle(target_bearing, cap1) < my_diff_angle(target_bearing, cap2) else cap2
+                else:
+                    cap = target_bearing
+                bs = self.propulsion.speed(ws, twa)
             else:
                 cap = target_bearing
+                wave_height, wave_dir = self._wave_values(lon, lat, eta)
+                bs = self.propulsion.speed(
+                    ws,
+                    twa,
+                    wave_height=wave_height,
+                    wave_dir=wave_dir,
+                    heading=cap,
+                )
 
-            bs = self.polar.speed(ws, twa)
             if cs > 0.0:
                 bs, cap = calculate_sum_vect(cap, bs, a360(ca + 180.0), cs)
 
             if (
-                not ignore_tack_loss
+                self.propulsion.is_sail
+                and not ignore_tack_loss
                 and self.params.speed_loss_on_tack != 1.0
                 and ((twa > 0.0 and last_twa < 0.0) or (twa < 0.0 and last_twa > 0.0))
             ):
                 bs *= self.params.speed_loss_on_tack
-            else:
+            elif self.propulsion.is_sail:
                 ignore_tack_loss = False
             last_twa = twa
 
@@ -984,6 +1156,7 @@ class IsochroneRouter:
 
     # 牛顿法所需的数值导数（沿父点 COG 的距离）。
     def _route_deriv(self, parent: VlmPoint, x: float, dt_sec: float) -> float:
+        """牛顿法所需的数值导数（沿父点 COG 的距离）。"""
         min_gap = max(x / 100.0, 0.01)
         xr = x + min_gap
         xl = max(x / 100.0, x - min_gap)
@@ -998,7 +1171,15 @@ class IsochroneRouter:
     # ---------------------------------------------------------------- arrival
     # 到达判定：终点半径内、直线无阻挡且一个时间步内可达。
     def _arrival_check(self, new_iso: Isochrone, dt: float):
-        radius = self.polar.max_speed * 1.1 * (dt / 60.0)
+        """检查新等时线是否已到达终点。
+
+        参数：
+          new_iso: 新等时线。
+          dt: 当前时间步（分钟）。
+        返回：
+          (最佳点, 剩余秒数)；未到达时最佳点为 None。
+        """
+        radius = self.propulsion.max_speed * 1.1 * (dt / 60.0)
         best = None
         best_time = float("inf")
         for pt in new_iso.points:
@@ -1024,6 +1205,15 @@ class IsochroneRouter:
 
     # 沿 origin 父链回溯生成路径，arrived 时追加终点。
     def _reconstruct(self, point: VlmPoint, final_eta: float, arrived: bool) -> List[VlmPoint]:
+        """沿 origin 父链回溯生成路径。
+
+        参数：
+          point: 终点或最后一点。
+          final_eta: 最终 ETA（epoch 秒）。
+          arrived: 是否真正到达。
+        返回：
+          list[VlmPoint]，从起点到终点/最后点的路径。
+        """
         chain: List[VlmPoint] = []
         cur: Optional[VlmPoint] = point
         while cur is not None:
@@ -1046,6 +1236,7 @@ class IsochroneRouter:
 
     # 用已有点的凸包近似 qtVlm 的 shapeIso（屏幕坐标）。
     def _shape_poly(self, isochrones: Sequence[Isochrone]) -> Optional[List[Point]]:
+        """用已有点的凸包近似 shapeIso（屏幕坐标）。"""
         pts: List[Point] = []
         for iso in isochrones:
             for p in iso.points:

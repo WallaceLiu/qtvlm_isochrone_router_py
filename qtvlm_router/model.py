@@ -56,6 +56,8 @@ class VlmPoint:
 
 @dataclass
 class Isochrone:
+    """一条等时线：共享 ETA 的路由点集合。"""
+
     points: List[VlmPoint] = field(default_factory=list)
     eta: float = 0.0
     index: int = 0
@@ -63,6 +65,8 @@ class Isochrone:
 
 @dataclass
 class RouteResult:
+    """路由最终结果：路径点、ETA、到达标志、等时线数量与警告。"""
+
     points: List[VlmPoint] = field(default_factory=list)
     final_eta: float = 0.0
     arrived: bool = False

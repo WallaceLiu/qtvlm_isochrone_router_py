@@ -16,6 +16,8 @@ POLAR = """TWA\\TWS;0;10;20
 
 
 class PolarTest(unittest.TestCase):
+    """极曲线测试。"""
+
     def setUp(self):
         handle = tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False)
         handle.write(POLAR)

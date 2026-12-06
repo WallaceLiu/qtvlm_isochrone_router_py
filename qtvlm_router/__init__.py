@@ -13,6 +13,15 @@ from .geo import calculate_sum_vect, dest_point, great_circle
 from .model import Isochrone, RouteResult, VlmPoint
 from .params import RoutageParams
 from .polar import Polar
+from .propulsion import (
+    ConstantSpeedModel,
+    PropulsionModel,
+    SailPolarModel,
+    SpeedPowerModel,
+    WeatherAdjustedModel,
+    WeatherFactorModel,
+    create_propulsion,
+)
 from .router import IsochroneRouter
 
 __all__ = [
@@ -27,6 +36,13 @@ __all__ = [
     "VlmPoint",
     "RoutageParams",
     "Polar",
+    "PropulsionModel",
+    "SailPolarModel",
+    "ConstantSpeedModel",
+    "SpeedPowerModel",
+    "WeatherFactorModel",
+    "WeatherAdjustedModel",
+    "create_propulsion",
     "IsochroneRouter",
 ]
 

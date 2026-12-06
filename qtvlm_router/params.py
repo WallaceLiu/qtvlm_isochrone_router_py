@@ -46,16 +46,25 @@ class RoutageParams:
 
     @property
     def effective_angle_range(self) -> float:
+        """实际使用的扇区总张角（>=180 钳到 179）。"""
         if self.angle_range >= 180.0:
             return 179.0
         return max(1.0, self.angle_range)
 
     @property
     def effective_angle_step(self) -> float:
+        """实际使用的扇区步长（下限 3°）。"""
         return max(3.0, self.angle_step)
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> "RoutageParams":
+        """由字典构造参数，忽略未知键并做字符串类型转换。
+
+        参数：
+          data: 配置字典。
+        返回：
+          RoutageParams。
+        """
         known = {f.name: f.type for f in fields(cls)}
         kwargs: dict[str, Any] = {}
         for key, value in data.items():
@@ -85,4 +94,5 @@ class RoutageParams:
         return params
 
     def to_dict(self) -> dict[str, Any]:
+        """转为可序列化字典（输出 params 快照）。"""
         return asdict(self)

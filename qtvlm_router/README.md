@@ -28,6 +28,32 @@ uv run qtvlm-route route \
 
 `--start` / `--end` 使用 `LAT,LON`；时间为 ISO-8601 UTC。
 
+## 时间参数与气象数据(--start-time and data time)
+
+**问题(Question)**：`--start-time` 是否依赖气象数据(meteorological data)的时间？
+
+**结论(Answer)**：
+
+- NetCDF/GRIB 风场(wind field)：**是(yes)**。`--start-time` 必须落在风场有效时间范围(valid time range)内，且整条路由不能超出风场结束时间。
+- 合成均匀风场(`--uniform-wind`)：**否(no)**。`UniformWind` 默认时间范围是 `0` 到 `1e18`，不依赖气象数据。
+
+**规则(Rules)**：
+
+| 项目(Item) | 说明(Behavior) |
+|---|---|
+| 起点 ETA(start ETA) | `start_eta = start_time + vac_len`（普通路由；pivot 不加），默认 `vac_len = 300 s`，因此第一个风场采样在 `start_time + 5 min`。 |
+| 风场时间范围(wind time range) | 只在 `[min_time, max_time]` 内插值；越界返回 `None`，起点预采样(pre-sample)失败会产生 `no live parent points` / 未到达。 |
+| 路由结束时间(route end time) | 每轮检查 `eta + dt*60 <= wind.max_time`，超出则提前停止；只加载 `f0`–`f6` 时最多算约 6 小时。 |
+| 海流(current) | 超出 `smoc_1p` 时间范围时按无流处理，不报错。 |
+| 浪高(wave height) | 超出 `海浪` 时间范围时跳过浪高限制检查，不报错。 |
+| 自动对齐(auto alignment) | 不会自动取整到 GRIB 时次(forecast step)；若要让首条等时线(isochrone)落在首个预报时次，设 `start_time = 首个有效时间 - vac_len`。 |
+
+**示例(Example)**：`ec_1p` 首个有效时间 `2025-06-11T00:00:00Z`，使用 `--start-time 2025-06-10T23:55:00Z`，起点 ETA 正好是 `2025-06-11T00:00:00Z`。
+
+**当前行为(Current behavior)**：没有显式的 `--start-time` 越界错误；越界通常表现为退出码(exit code) `3`（未到达）或 `no live parent points` 警告。
+
+代码路径(code path)：`router.py::_make_start`、`_presample`、`compute`；`wind.py::_GridInterp._time_bracket`。
+
 ## 工作流(Workflow)
 
 图示对应 `qtvlm_router/router.py`：数据加载(data loading)、等时线扩张(isochrone expansion)、清理(cleanup)、路线模块(route module)修正、到达(arrival)与输出(output)。
@@ -85,6 +111,190 @@ flowchart LR
 ```
 
 **中文简述(Summary)**：每轮严格按上述顺序执行；顺序变化会改变抽稀结果和最终路径(route)。
+
+## 帆船动力模型(Sailboat propulsion model)
+
+推进模型(propulsion model)决定“船速”，风/流采样、位移合成和等时线(isochrone)逻辑不变。当前已实现：
+
+- 帆船极曲线(`SailPolarModel`)
+- 商船常数服务航速(`ConstantSpeedModel`)
+- 商船速度-功率曲线(`SpeedPowerModel`)
+- 气象阻力修正(`WeatherFactorModel` / `WeatherAdjustedModel`)
+
+以下先说明帆船模型，再说明商船模型、配置与 CLI。
+
+### 当前模型(Current model)
+
+- 输入：TWS（节）、TWA（度，按绝对值对称）；输出船速（节）。
+- 极曲线文件：首行 `TWA\TWS`，首列 TWA，其余列为 TWS；缺 0 节/0° 时会自动补齐。
+- BVMG：预计算每个 TWS 的最佳上风/下风角；快速模型用 `cos` 比例缩放船速，路线模块(route module)把航向改到最近的可航行舷角。
+- 海流(current)：不包含在极曲线中；`_advance` 和 `_calculate_time_route` 用 `calculate_sum_vect` 把海流叠加到船速上。
+- 换舷损失(tack loss)：`RoutageParams.speed_loss_on_tack`，只在路线模块中生效。
+- engine 回退：`Polar.speed` 支持 `engine`、`min_speed_for_engine`、`speed_with_engine`，但路由当前调用时默认关闭。
+
+### 代码位置(Code map)
+
+| 功能(Function) | 位置(Location) |
+|---|---|
+| 极曲线加载与格式 | `qtvlm_router/polar.py::Polar.load` |
+| 双线性船速查表 | `qtvlm_router/polar.py::Polar._speed` |
+| 船速接口（含可选 engine 回退） | `qtvlm_router/polar.py::Polar.speed` |
+| 最大船速（到达半径/剪枝上限） | `qtvlm_router/polar.py::Polar.max_speed`；`router.py::_arrival_check`、`_remove_crossed_segments` |
+| 最佳 VMG 角 | `qtvlm_router/polar.py::Polar._precompute_bvmg`、`bvmg_up`、`bvmg_down` |
+| 快速模型限速 | `qtvlm_router/router.py::IsochroneRouter._polar_speed` |
+| 快速模型推进/海流叠加 | `qtvlm_router/router.py::IsochroneRouter._advance` |
+| 路线模块转向/速度/换舷损失 | `qtvlm_router/router.py::IsochroneRouter._calculate_time_route` |
+| 换舷损失参数 | `qtvlm_router/params.py::RoutageParams.speed_loss_on_tack` |
+| CLI 极曲线参数 | `qtvlm_router/cli.py::cmd_route`（`--polar`、`--polar-efficiency`） |
+| 输出 SOG | `qtvlm_router/model.py::VlmPoint.speed` → `qtvlm_router/io.py::route_point_dict` |
+
+### 商船也需要极曲线吗?(Do cargo ships need a polar?)
+
+**短答(Short answer)**：
+
+- 帆船(sailboat)：**需要(yes)**。极曲线(polar)是核心动力模型，船速强依赖 TWS/TWA。
+- 商船/货船(cargo ship)：**不需要帆船极曲线(no)**。帆船极曲线按 TWA/TWS 查船速，不适合商船；商船速度主要由服务航速(service speed)、主机功率(engine power)、吃水/排水量(draft/displacement)、气象阻力(weather resistance)、海流(current)和运营限制决定。
+
+商船可选的速度模型(speed model)：
+
+| 模型(Model) | 说明(Description) | 是否需要帆船极曲线 |
+|---|---|---|
+| 常数服务航速(constant service speed) | 全程使用固定服务航速，最简单 | 否(no) |
+| 速度-功率曲线(speed-power curve) | 按主机负荷/油耗确定静水航速(calm-water speed) | 否(no) |
+| 气象阻力修正(weather factor) | 在静水航速上乘以风/浪相对方向的修正系数 | 否(no)，可用二维性能表(performance table)但不是帆船极曲线 |
+| 帆船极曲线(polar) | 按 TWS/TWA 查船速 | 是(yes)，仅适合帆船 |
+
+**当前实现(Current implementation)**：`IsochroneRouter` 接受 `propulsion`（`PropulsionModel`）；`--polar` 仍映射到 `SailPolarModel`，商船模型通过 `--ship-model` / `--ship-config` 选择。实现位于 `qtvlm_router/propulsion.py`。海流(current)仍由路由器用 `calculate_sum_vect` 单独叠加，推进模型不重复计流。
+
+### 商船/货船实现(Implemented cargo ship models)
+
+已实现(implemented)：
+
+- `PropulsionModel` 协议与 `create_propulsion()` 工厂；
+- `SailPolarModel`（包装现有 `Polar`）、`ConstantSpeedModel`、`SpeedPowerModel`；
+- `WeatherFactorModel` 与 `WeatherAdjustedModel`（常数/速度-功率 + 气象修正）；
+- `IsochroneRouter` 按 `is_sail` 分支：商船跳过 BVMG 和换舷损失；
+- CLI `--ship-model`、`--ship-config`、`--wave-direction-nc`；
+- JSON 输出新增 `propulsion` 元数据。
+
+最小接口(minimal interface)：
+
+- `max_speed: float`：最大船速（节），用于到达半径和 `maxDist` 剪枝。
+- `speed(tws, twa, *, wave_height, wave_dir, heading) -> float`：返回船速（节）。
+- `bvmg_up(tws)` / `bvmg_down(tws)`：帆船专用；商船返回 `0` / `180`。
+- `describe()`：输出模型元数据。
+
+CLI 示例：
+
+```bash
+# 商船：常数服务航速
+uv run qtvlm-route route --uniform-wind 10,0 \
+  --ship-config examples/ship_constant.toml \
+  --start 0,0 --end 0,0.5 \
+  --start-time 2025-01-01T00:00:00Z --out route_cargo.json
+
+# 商船：速度-功率 + 气象修正
+uv run qtvlm-route route --uniform-wind 10,0 \
+  --ship-config examples/ship_speed_power.toml \
+  --start 0,0 --end 0,0.5 \
+  --start-time 2025-01-01T00:00:00Z --out route_cargo.json
+```
+
+**没有实测功率曲线时**：可使用三次方经验回退 `P(v) = P_ref * (v / V_ref)^3`，但必须提供参考航速和参考功率：
+
+```bash
+uv run qtvlm-route route --uniform-wind 10,0 \
+  --ship-config examples/ship_speed_power_cubic.toml \
+  --start 0,0 --end 0,0.5 \
+  --start-time 2025-01-01T00:00:00Z --out route_cubic.json
+```
+
+实测/试航功率曲线优先；三次方只适合初步 ETA 估算，海况裕度和气象修正仍独立叠加。
+
+详细实现方案见 [`docs/cargo-ship-model-implementation-plan.md`](../docs/cargo-ship-model-implementation-plan.md)。
+
+### 统一支持多种速度模型(Supporting multiple speed models)
+
+推荐用 **组合(composition)** 而不是在路由主循环里写 `if ship_type == ...`。每个模型只实现同一个推进协议(propulsion protocol)，由工厂(factory)按配置选择。
+
+#### 1. 统一推进协议(Propulsion protocol)
+
+```python
+class PropulsionModel(Protocol):
+    max_speed: float
+    is_sail: bool
+
+    def speed(
+        self,
+        tws: float,
+        twa: float,
+        *,
+        wave_height: float | None = None,
+        wave_dir: float | None = None,
+        heading: float | None = None,
+    ) -> float: ...
+    def bvmg_up(self, tws: float) -> float: ...
+    def bvmg_down(self, tws: float) -> float: ...
+    def describe(self) -> dict: ...
+```
+
+- `max_speed`：到达半径和 `maxDist` 剪枝使用。
+- `speed()`：返回船速（节）；商船可忽略 TWA，帆船用极曲线。
+- `is_sail`：决定是否启用 BVMG 限角和换舷损失；商船为 `False`。
+- `bvmg_up/down`：帆船实现；商船返回 `0` / `180`，或由 `is_sail` 短路。
+- 可选扩展 `power()` / `fuel_rate()`，用于未来“最小油耗”目标。
+
+#### 2. 适配器与组合(Adapters and composition)
+
+| 模型(Model) | 类(Class) | 输入(Input) | 实现(Implementation) |
+|---|---|---|---|
+| 常数服务航速 | `ConstantSpeedModel` | `service_speed` | `speed()` 直接返回服务航速 |
+| 速度-功率曲线 | `SpeedPowerModel` | 功率曲线 `P(v)`、主机负荷 | 由功率反查静水航速(calm-water speed) |
+| 气象阻力修正 | `WeatherFactorModel` | 相对风速/风向、浪高、修正表或回归 | `factor(weather)`，返回修正系数 |
+| 帆船极曲线 | `SailPolarModel` | TWS/TWA | 包装现有 `Polar`，实现 BVMG |
+| 组合模型 | `WeatherAdjustedModel(base, weather)` | 任意静水速度模型 + 气象模型 | `base.speed() * weather.factor()` |
+
+关键点：**任何静水速度模型都可以叠加气象修正**，所以“常数 + 气象”“速度-功率 + 气象”都不需要改路由代码。
+
+#### 3. 配置与工厂(Config and factory)
+
+```toml
+[propulsion]
+type = "speed_power"          # constant | speed_power | sail_polar
+service_speed = 12.0
+max_speed = 14.0
+power_curve = [[6.0, 3000], [10.0, 7000], [12.0, 9000], [14.0, 13000]]
+
+[propulsion.weather]
+type = "table"                # none | table
+table = "examples/weather_factor.csv"
+factor_min = 0.3
+factor_max = 1.1
+
+[wave]
+height_nc = "path/to/SEA_WAVE_HEIGHT.nc"
+direction_nc = "path/to/SEA_WAVE_DIRECTION.nc"
+```
+
+`create_propulsion(config)` 根据 `type` 返回模型；CLI 增加 `--ship-model` / `--ship-config`，保留 `--polar` 作为帆船快捷方式（等价于 `SailPolarModel(Polar.load(...))`）。
+
+#### 4. 路由集成点(Integration points)
+
+- `IsochroneRouter.__init__` 接受 `propulsion`，保留 `polar` 作为兼容别名。
+- `router.py::IsochroneRouter._polar_speed`：`is_sail` 为真时走 BVMG，否则直接 `propulsion.speed()`。
+- `router.py::IsochroneRouter._calculate_time_route`：商船跳过 BVMG 和换舷逻辑。
+- `router.py::IsochroneRouter._arrival_check`、`_remove_crossed_segments`：使用 `propulsion.max_speed`。
+- `router.py::IsochroneRouter._advance` / `_calculate_time_route`：海流仍由 `calculate_sum_vect` 单独叠加，推进模型不重复计流。
+- 若推进模型需要浪高/相对浪向，路由已有 `wave_at` 采样；需要把返回值传入 `speed()`。
+
+#### 5. 兼容与测试(Compatibility and tests)
+
+- `--polar` 映射到 `SailPolarModel`，现有帆船行为不变。
+- 新增 `propulsion.py` 单元测试：常数模型、速度-功率插值、气象修正乘法、组合模型、商船 BVMG 关闭。
+- 路由集成测试分别覆盖：`constant`、`speed_power + weather`、`sail_polar`。
+- JSON 输出增加 `propulsion` 元数据（类型、服务航速、是否启用气象修正）。
+
+完整实现方案(implementation plan)见 [`docs/cargo-ship-model-implementation-plan.md`](../docs/cargo-ship-model-implementation-plan.md)。
 
 ## 调试跟踪(Tracing)
 
@@ -213,7 +423,8 @@ uv run qtvlm-route validate --uniform-wind 10,0 \
 
 - `ec_1p` 是经典 NetCDF(classic NetCDF)：`xarray` + `scipy` 即可。
 - `smoc_1p` 海流(current)和 `海浪` 波浪(waves)是 NetCDF4/HDF5；`h5netcdf`/`h5py`（包含在 `netcdf` extra 中）无需系统 NetCDF 库即可读取。
-- `--wind-nc`、`--current-nc`、`--wave-nc` 都接受单个文件、通配符(glob)或目录(directory)，且可重复传入。
+- `--wind-nc`、`--current-nc`、`--wave-nc`、`--wave-direction-nc` 都接受单个文件、通配符(glob)或目录(directory)，且可重复传入。
+- 商船气象修正需要浪高和浪向：`--wave-nc` + `--wave-direction-nc`；只有浪高时气象修正会退化为不修正。
 
 TOML 配置示例(TOML example)见 [`examples/route.toml`](../examples/route.toml)：
 
@@ -342,6 +553,7 @@ uv run qtvlm-route route --config examples/route.toml
 |---|---|---|
 | `schema_version` | 输出结构版本(output schema version)，当前为 1 | int |
 | `params` | 本次运行生效的参数快照(effective parameter snapshot) | object |
+| `propulsion` | 推进模型元数据(propulsion metadata)：类型、是否帆船、服务/最大航速、气象修正等 | object |
 | `start` | 起点对象(start point) | object |
 | `start.lat` | 起点纬度(start latitude) | degree |
 | `start.lon` | 起点经度(start longitude) | degree |

@@ -15,6 +15,7 @@ NM_PER_DEG_LAT = 60.0
 
 
 def clamp(value: float, lo: float, hi: float) -> float:
+    """把数值夹到 [lo, hi]。"""
     return lo if value < lo else hi if value > hi else value
 
 
@@ -85,9 +86,18 @@ def loxodrome_distance(lon0: float, lat0: float, lon1: float, lat1: float) -> fl
 
 
 def calculate_sum_vect(a1: float, l1: float, a2: float, l2: float) -> tuple[float, float]:
-    """罗盘坐标系矢量相加。
+    """罗盘坐标系矢量相加。用于风+流与船+流的合成。
 
-    输入为 ``(方位/度, 长度)``，返回 ``(速度, 方位)``；用于风+流与船+流的合成。
+    参数：
+    - a1: 方位1/度
+    - l1: 长度1
+    - a2: 方位2/度
+    - l2: 长度2
+
+    返回：
+    - speed: 速度
+    - bearing: 方位
+
     """
     e = l1 * math.sin(math.radians(a1)) + l2 * math.sin(math.radians(a2))
     n = l1 * math.cos(math.radians(a1)) + l2 * math.cos(math.radians(a2))

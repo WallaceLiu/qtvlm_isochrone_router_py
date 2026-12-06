@@ -48,6 +48,14 @@ class GridTest(unittest.TestCase):
         field = ScalarGrid(self.times, self.lats, self.lons, wave)
         self.assertAlmostEqual(field.sample(0.5, 0.5, 1800.0), 1.5, places=6)
 
+    def test_scalar_grid_wave_direction(self):
+        wave = np.array([[[1.0, 1.0], [1.0, 1.0]], [[2.0, 2.0], [2.0, 2.0]]])
+        direction = np.array([[[90.0, 90.0], [90.0, 90.0]], [[180.0, 180.0], [180.0, 180.0]]])
+        field = ScalarGrid(self.times, self.lats, self.lons, wave, direction=direction)
+        self.assertAlmostEqual(field.wave_dir_at(0.5, 0.5, 0.0), 90.0, places=6)
+        self.assertAlmostEqual(field.wave_dir_at(0.5, 0.5, 3600.0), 180.0, places=6)
+        self.assertIsNone(ScalarGrid(self.times, self.lats, self.lons, wave).wave_dir_at(0.5, 0.5, 0.0))
+
 
 if __name__ == "__main__":
     unittest.main()

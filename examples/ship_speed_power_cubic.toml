@@ -1,0 +1,11 @@
+# 商船：速度-功率曲线缺失时的三次方经验回退示例
+# Commercial ship: cubic empirical fallback when no measured curve is available.
+# P(v) = P_ref * (v / V_ref)^3; reference_speed/reference_power must be provided.
+[propulsion]
+type = "speed_power"
+service_speed = 12.0
+max_speed = 14.0
+mode = "service"          # service | power
+reference_speed = 12.0
+reference_power = 9000.0
+power_curve = "cubic"

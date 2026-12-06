@@ -17,6 +17,7 @@ def trace_enabled() -> bool:
 
 
 def _format(value: Any) -> str:
+    """把参数值格式化为可读字符串（复杂对象截断）。"""
     if isinstance(value, (int, float, bool, str)) or value is None:
         return repr(value)
     if isinstance(value, (list, tuple, dict, set)):

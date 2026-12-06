@@ -25,12 +25,15 @@ class WindField:
     max_time: float = 1e18
 
     def sample(self, lon: float, lat: float, t: float):
+        """采样风场，返回 (速度, 来向) 或 None。"""
         raise NotImplementedError
 
     def current(self, lon: float, lat: float, t: float):
+        """采样海流，默认无海流。"""
         return None
 
     def wave_at(self, lon: float, lat: float, t: float):
+        """采样浪高，默认无浪高数据。"""
         return None
 
 
@@ -45,6 +48,7 @@ class UniformWind(WindField):
         min_time: float = 0.0,
         max_time: float = 1e18,
     ) -> None:
+        """构造常量风/流场（用于测试和演示）。"""
         self.speed = float(speed)
         self.direction = float(direction) % 360.0
         self.current_speed = float(current_speed)
@@ -54,16 +58,19 @@ class UniformWind(WindField):
         self.max_time = float(max_time)
 
     def sample(self, lon: float, lat: float, t: float):
+        """返回常量风；超出时间范围返回 None。"""
         if t < self.min_time or t > self.max_time:
             return None
         return self.speed, self.direction
 
     def current(self, lon: float, lat: float, t: float):
+        """返回常量海流；流速为 0 时返回 None。"""
         if self.current_speed <= 0:
             return None
         return self.current_speed, self.current_direction
 
     def wave_at(self, lon: float, lat: float, t: float):
+        """返回常量浪高。"""
         return self.wave
 
 
@@ -71,6 +78,7 @@ class _GridInterp:
     """规则经纬网格：时间线性、空间伪 Hermite；任一角点缺测返回 None。"""
 
     def __init__(self, times: Sequence[float], lats: Sequence[float], lons: Sequence[float]) -> None:
+        """保存网格轴并按时间升序、纬度升序整理。"""
         times_arr = np.asarray(times, dtype=float)
         order = np.argsort(times_arr)
         self.times = times_arr[order]
@@ -88,6 +96,7 @@ class _GridInterp:
 
     # 时间括号：返回相邻两个时次及线性权重；超出范围返回 None。
     def _time_bracket(self, t: float):
+        """返回相邻时次索引与线性权重；越界返回 None。"""
         if t < self.times[0] or t > self.times[-1]:
             return None
         if len(self.times) == 1:
@@ -105,6 +114,7 @@ class _GridInterp:
 
     # 空间括号：处理经度回绕，返回四个角点的索引与双线性权重。
     def _spatial(self, lon: float, lat: float):
+        """返回四角索引与双线性权重；越界返回 None。"""
         lons = self.lons
         lats = self.lats
         if len(lons) < 2 or len(lats) < 2:
@@ -148,6 +158,7 @@ class _GridInterp:
     @staticmethod
     # 四角伪 Hermite 插值；任一角点缺测则返回 None。
     def _bilinear(arr: np.ndarray, k: int, sp, flip_lat: bool) -> Optional[float]:
+        """四角伪 Hermite 插值；任一角点缺测返回 None。"""
         i0, i1, fx, j0, j1, fy = sp
         nlat = arr.shape[1]
         if flip_lat:
@@ -170,6 +181,7 @@ class _GridInterp:
 
     # 先做空间插值，再在相邻时次之间线性插值。
     def _interp(self, arr: np.ndarray, lon: float, lat: float, t: float) -> Optional[float]:
+        """空间插值后，在相邻时次之间线性插值。"""
         if arr.ndim != 3:
             return None
         tb = self._time_bracket(t)
@@ -192,6 +204,7 @@ class GridField(_GridInterp, WindField):
     """向量风/流场：分别插值 U、V、模长；方向由 atan2(-u,-v) 转为来向。"""
 
     def __init__(self, times, lats, lons, u, v, wave=None, as_current: bool = False) -> None:
+        """构造向量场；as_current=True 表示海流而非风。"""
         _GridInterp.__init__(self, times, lats, lons)
         self.as_current = as_current
         u = np.asarray(u, dtype=float)
@@ -218,6 +231,14 @@ class GridField(_GridInterp, WindField):
 
     # U/V 与模长分别插值：方向来自 U/V，速度大小来自单独插值的模长。
     def _vector(self, u_arr, v_arr, mag_arr, lon, lat, t):
+        """插值向量场并返回 (速度, 来向)。
+
+        参数：
+          u_arr/v_arr/mag_arr: U、V、模长数组。
+          lon/lat/t: 查询经度/纬度/时间。
+        返回：
+          (speed_kn, from_deg) 或 None（缺测/越界）。
+        """
         u = self._interp(u_arr, lon, lat, t)
         v = self._interp(v_arr, lon, lat, t)
         mag = self._interp(mag_arr, lon, lat, t)
@@ -229,16 +250,19 @@ class GridField(_GridInterp, WindField):
         return float(mag), float(direction)
 
     def sample(self, lon: float, lat: float, t: float):
+        """采样风场，返回 (节, 来向度)；海流模式返回 None。"""
         if self.as_current:
             return None
         return self._vector(self.u, self.v, self.mag, lon, lat, t)
 
     def current(self, lon: float, lat: float, t: float):
+        """采样海流，返回 (节, 来向度)；风场模式返回 None。"""
         if not self.as_current:
             return None
         return self._vector(self.u, self.v, self.mag, lon, lat, t)
 
     def wave_at(self, lon: float, lat: float, t: float):
+        """采样浪高；没有浪高数据时返回 None。"""
         if self.wave is None:
             return None
         return self._interp(self.wave, lon, lat, t)
@@ -246,7 +270,8 @@ class GridField(_GridInterp, WindField):
 
 # 标量场（如有效波高）：与向量场共用时间/空间插值。
 class ScalarGrid(_GridInterp):
-    def __init__(self, times, lats, lons, values) -> None:
+    def __init__(self, times, lats, lons, values, direction=None) -> None:
+        """构造标量场（如浪高），可选附带方向场（如浪的来向）。"""
         _GridInterp.__init__(self, times, lats, lons)
         values = np.asarray(values, dtype=float)
         if values.ndim != 3:
@@ -255,12 +280,28 @@ class ScalarGrid(_GridInterp):
             values = values[:, ::-1, :]
         order = np.argsort(np.asarray(times, dtype=float))
         self.values = values[order]
+        self.direction = None
+        if direction is not None:
+            direction = np.asarray(direction, dtype=float)
+            if direction.shape != values.shape:
+                raise ValueError(f"direction shape {direction.shape} != values shape {values.shape}")
+            if self._flip_lat:
+                direction = direction[:, ::-1, :]
+            self.direction = direction[order]
 
     def sample(self, lon: float, lat: float, t: float):
+        """采样标量值；越界/缺测返回 None。"""
         return self._interp(self.values, lon, lat, t)
 
     def wave_at(self, lon: float, lat: float, t: float):
+        """浪高采样，与 sample 等价。"""
         return self.sample(lon, lat, t)
+
+    def wave_dir_at(self, lon: float, lat: float, t: float):
+        """采样浪的来向（度）；没有方向场时返回 None。"""
+        if self.direction is None:
+            return None
+        return self._interp(self.direction, lon, lat, t)
 
 
 # --------------------------------------------------------------------- NetCDF
@@ -268,6 +309,15 @@ class ScalarGrid(_GridInterp):
 
 # 依次尝试默认/scipy/h5netcdf/netcdf4 后端；HDF5 文件需要 h5netcdf + h5py。
 def _open_dataset(path: str):
+    """按可用后端打开 NetCDF 数据集。
+
+    参数：
+      path: str，NetCDF 文件路径。
+    返回：
+      xarray.Dataset。
+    异常：
+      RuntimeError：所有后端均失败时抛出。
+    """
     trace("open_dataset", path=path)
     try:
         import xarray as xr
@@ -289,6 +339,7 @@ def _open_dataset(path: str):
 
 
 def _pick_var(ds, names: Iterable[str]):
+    """按候选名从数据集中选择变量。"""
     for name in names:
         if name in ds:
             return ds[name]
@@ -300,6 +351,7 @@ def _pick_var(ds, names: Iterable[str]):
 
 
 def _squeeze_to_3d(values: np.ndarray) -> np.ndarray:
+    """把变量数组压成 (time, lat, lon)。"""
     arr = np.asarray(values, dtype=float)
     while arr.ndim > 3:
         if arr.shape[0] == 1:
@@ -314,6 +366,7 @@ def _squeeze_to_3d(values: np.ndarray) -> np.ndarray:
 
 
 def _times_epoch(ds) -> np.ndarray:
+    """把数据集时间轴转为 UTC epoch 秒。"""
     t = np.asarray(ds["time"].values)
     if np.issubdtype(t.dtype, np.datetime64):
         return t.astype("datetime64[s]").astype(np.int64).astype(float)
@@ -321,6 +374,7 @@ def _times_epoch(ds) -> np.ndarray:
 
 
 def _unit_scale(units: str, kind: str) -> float:
+    """根据单位返回换算系数（m/s→节、cm→m）。"""
     units = (units or "").lower().replace(" ", "")
     if kind == "speed":
         if "knot" in units or "kt" in units:
@@ -337,6 +391,16 @@ def _unit_scale(units: str, kind: str) -> float:
 
 # 读取多个文件，跳过不含目标变量的文件（smoc 东/北向分开存放），拼接后按时间排序。
 def _load_arrays(paths: Sequence[str], var_names: Iterable[str], kind: str, depth_index: Optional[int] = None):
+    """读取多个 NetCDF 文件的同一变量，拼成按时间排序的三维数组。
+
+    参数：
+      paths: 文件路径列表。
+      var_names: 候选变量名（按优先级）。
+      kind: "speed" 或 "wave"，决定单位换算。
+      depth_index: 可选的深度层索引。
+    返回：
+      (times, lats, lons, values)。
+    """
     trace("load_arrays", files=len(paths), kind=kind, variables=var_names)
     times: List[np.ndarray] = []
     arrays: List[np.ndarray] = []
@@ -384,6 +448,14 @@ def _load_arrays(paths: Sequence[str], var_names: Iterable[str], kind: str, dept
 
 # ec_1p：10m U/V 风场。
 def load_ec_wind(paths: Sequence[str], pattern: Optional[str] = None) -> GridField:
+    """读取 ec_1p 10 米 U/V 风场。
+
+    参数：
+      paths: 文件路径列表。
+      pattern: 可选通配符；提供时覆盖 paths。
+    返回：
+      GridField，风速单位为节。
+    """
     if pattern:
         paths = sorted(glob.glob(pattern))
     if not paths:
@@ -399,6 +471,14 @@ def load_ec_wind(paths: Sequence[str], pattern: Optional[str] = None) -> GridFie
 
 # smoc：表层东/北向海流；两个文件分别提供 U/V。
 def load_smoc_current(paths: Sequence[str], pattern: Optional[str] = None) -> GridField:
+    """读取 smoc 表层东向/北向海流。
+
+    参数：
+      paths: 两个分量文件的路径列表。
+      pattern: 可选通配符；提供时覆盖 paths。
+    返回：
+      GridField，as_current=True，流速单位为节。
+    """
     if pattern:
         paths = sorted(glob.glob(pattern))
     if not paths:
@@ -413,13 +493,37 @@ def load_smoc_current(paths: Sequence[str], pattern: Optional[str] = None) -> Gr
 
 
 # 海浪：有效波高标量场（周期/波向不参与路由）。
-def load_wave(paths: Sequence[str], pattern: Optional[str] = None) -> ScalarGrid:
+def load_wave(
+    paths: Sequence[str],
+    pattern: Optional[str] = None,
+    direction_paths: Optional[Sequence[str]] = None,
+) -> ScalarGrid:
+    """读取有效波高标量场，可选读取浪的来向(SEA_WAVE_DIRECTION)。
+
+    参数：
+      paths: 浪高文件路径列表。
+      pattern: 可选通配符；提供时覆盖 paths。
+      direction_paths: 浪向文件路径列表。
+    返回：
+      ScalarGrid，波高单位为米；有方向文件时可调用 wave_dir_at()。
+    """
     if pattern:
         paths = sorted(glob.glob(pattern))
     if not paths:
         raise ValueError("no wave NetCDF files")
     t, lat, lon, wave = _load_arrays(paths, ["SEA_WAVE_HEIGHT", "swh", "VHM0", "wave_height"], "wave")
-    field = ScalarGrid(t, lat, lon, wave)
+    direction = None
+    if direction_paths:
+        td, latd, lond, direction = _load_arrays(
+            direction_paths,
+            ["SEA_WAVE_DIRECTION", "mdir", "wave_direction"],
+            "wave",
+        )
+        if td.shape != t.shape or direction.shape != wave.shape:
+            raise ValueError("wave direction time/shape does not match wave height")
+        if not (np.allclose(lat, latd) and np.allclose(lon, lond)):
+            raise ValueError("wave direction grid does not match wave height grid")
+    field = ScalarGrid(t, lat, lon, wave, direction=direction)
     trace("load_wave", files=len(paths), shape=wave.shape, time_steps=len(t))
     return field
 

@@ -28,6 +28,7 @@ def orientation(a: Point, b: Point, c: Point) -> int:
 
 
 def _on_segment(a: Point, b: Point, p: Point) -> bool:
+    """判断点 p 是否落在线段 ab 的包围盒内。"""
     return (
         min(a[0], b[0]) - EPS <= p[0] <= max(a[0], b[0]) + EPS
         and min(a[1], b[1]) - EPS <= p[1] <= max(a[1], b[1]) + EPS
@@ -56,6 +57,7 @@ def segments_intersect(a: Point, b: Point, c: Point, d: Point) -> bool:
 
 # 点到线段的最短距离（投影参数夹到 [0,1]）。
 def point_segment_distance(p: Point, a: Point, b: Point) -> float:
+    """点到线段的最短距离。"""
     px, py = p
     ax, ay = a
     bx, by = b
@@ -71,6 +73,7 @@ def point_segment_distance(p: Point, a: Point, b: Point) -> float:
 
 # 点到折线的最短距离，用于 distIso（屏幕坐标）。
 def point_polyline_distance(p: Point, polyline: Sequence[Point]) -> float:
+    """点到折线的最短距离。"""
     if not polyline:
         return 1e6
     if len(polyline) == 1:
@@ -100,11 +103,13 @@ def point_in_polygon(p: Point, polygon: Sequence[Point]) -> bool:
 
 # 单调链凸包，用于近似 shapeIso 的已扫过区域。
 def convex_hull(points: Iterable[Point]) -> List[Point]:
+    """单调链凸包（用于近似已扫过区域）。"""
     pts = sorted(set((float(x), float(y)) for x, y in points))
     if len(pts) <= 1:
         return pts
 
     def cross(o: Point, a: Point, b: Point) -> float:
+        """三点叉积，用于判断凸包转向。"""
         return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
 
     lower: List[Point] = []
@@ -125,6 +130,7 @@ def convex_hull(points: Iterable[Point]) -> List[Point]:
 
 # 点是否在三角形内（用于尾流楔形判断）。
 def point_in_triangle(p: Point, a: Point, b: Point, c: Point) -> bool:
+    """点是否在三角形内（含边界）。"""
     o1 = orientation(a, b, p)
     o2 = orientation(b, c, p)
     o3 = orientation(c, a, p)
